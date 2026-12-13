@@ -1,6 +1,6 @@
 [package]
 name = "flm-companion"
-version = "0.5.7"
+version = "0.5.8"
 description = "A Tauri App"
 authors = ["plushycat"]
 edition = "2021"
@@ -15,6 +15,7 @@ name = "flm_companion_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+serde_json = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
@@ -33,3 +34,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-process = "2"
 sysinfo = "0.33"
 
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows-sys = { version = "0.61", features = ["Win32_System_Performance", "Win32_System_SystemInformation"] }

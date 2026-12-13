@@ -4,6 +4,11 @@ mod types;
 
 use tauri::Manager;
 
+// Tauri links the Common Controls manifest only into binaries. The test harness needs it too.
+#[cfg(all(test, windows, target_env = "gnu", target_arch = "x86_64"))]
+#[link(name = "resource", kind = "static", modifiers = "-bundle")]
+extern "C" {}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -34,12 +39,15 @@ pub fn run() {
             commands::update_tray_menu,
             commands::get_npu_info,
             commands::get_system_stats,
-            commands::start_api_proxy,
-            commands::stop_api_proxy,
+            commands::startup_snapshot,
+            commands::save_settings,
+            commands::list_models,
+            commands::hardware_info,
+            commands::flm_version,
             commands::set_auto_model_alias,
-            commands::get_api_metrics
-            ,commands::register_flm_process
-            ,commands::stop_owned_flm_process
+            commands::get_api_metrics,
+            commands::start_server,
+            commands::stop_owned_flm_process,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -47,6 +55,9 @@ pub fn run() {
                 api.prevent_close();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) { commands::stop_owned_flm_process(); }
+        });
 }

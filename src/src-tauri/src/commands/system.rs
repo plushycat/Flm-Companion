@@ -11,15 +11,16 @@ pub struct SystemStats {
 }
 
 #[tauri::command]
-pub async fn get_system_stats() -> Result<SystemStats, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn get_system_stats(include_cpu: Option<bool>) -> Result<SystemStats, String> {
+    tauri::async_runtime::spawn_blocking(move || {
         let mut sys = System::new();
         sys.refresh_memory();
         sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-        sys.refresh_cpu_usage();
-
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        sys.refresh_cpu_usage();
+        if include_cpu.unwrap_or(true) {
+            sys.refresh_cpu_usage();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            sys.refresh_cpu_usage();
+        }
 
         let total = sys.total_memory();
         let used = sys.used_memory();

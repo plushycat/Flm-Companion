@@ -1,5 +1,6 @@
 import { RefreshCw, HardDrive, Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useAppContext } from "../../contexts";
 import { FlmService } from "../../services/flm";
 import { NotificationService } from "../../services/notification";
 import type { FlmModel, HardwareInfo } from "../../types";
@@ -31,20 +32,17 @@ export const ModelsView = ({ installedModels, onRefresh, hardwareInfo }: ModelsV
     const [alertOpen, setAlertOpen] = useState(false);
     const [alertMessage, setAlertMessage] = useState("");
 
-    const loadModels = async (force = false) => {
-        setLoading(true);
-        try {
-            const available = await FlmService.listModels("not-installed", force);
-            setAvailableModels(available);
-        } catch (error) {
-            console.error("Failed to load models:", error);
-        }
-        setLoading(false);
-    };
-
+    const { activeTab } = useAppContext();
     useEffect(() => {
-        loadModels();
-    }, []);
+        if (activeTab !== "models") return;
+        let active = true;
+        setLoading(true);
+        FlmService.listModels("not-installed")
+            .then(models => { if (active) setAvailableModels(models); })
+            .catch(console.error)
+            .finally(() => { if (active) setLoading(false); });
+        return () => { active = false; };
+    }, [activeTab, installedModels]);
 
     const handleDelete = async (name: string) => {
         try {
@@ -56,7 +54,7 @@ export const ModelsView = ({ installedModels, onRefresh, hardwareInfo }: ModelsV
                 t("app.notification_model_delete_complete_body", { model: name })
             );
             onRefresh();
-            await loadModels(true);
+            setLoading(false);
         } catch (e) {
             // Notify deletion error
             NotificationService.send(
@@ -89,7 +87,9 @@ export const ModelsView = ({ installedModels, onRefresh, hardwareInfo }: ModelsV
 
         try {
             await FlmService.pullModel(modelName, (data) => {
+                // FLM emits ANSI escape sequences in progress output.
                 const cleanData = data
+                    // eslint-disable-next-line no-control-regex
                     .replace(/\x1B(?:[@-_]|\[[0-?]*[ -/]*[@-~])/g, "")
                     .replace(/\[[0-9;?]*[ -/]*[@-~]/g, "")
                     .replace(/\r/g, "")
@@ -146,7 +146,6 @@ export const ModelsView = ({ installedModels, onRefresh, hardwareInfo }: ModelsV
                 setDownloadStatus("");
                 setDownloadBytes(null);
                 onRefresh();
-                loadModels(true);
             }, 1000);
         } catch (error) {
             if (cancelRequested.current) {
@@ -194,7 +193,6 @@ export const ModelsView = ({ installedModels, onRefresh, hardwareInfo }: ModelsV
                     variant="secondary"
                     onClick={() => {
                         onRefresh();
-                        loadModels(true);
                     }}
                     disabled={loading || !!downloadingModel}
                     className="gap-2 bg-secondary text-secondary-foreground hover:bg-secondary/80 border border-border"

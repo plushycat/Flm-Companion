@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from 'react';
 import { Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../ui/button';
-import { FlmService } from '../../services/flm';
 import { RESPONSE_PRESETS, type ServerStatus, type ReasoningEffort } from '../../types';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { cn } from '../../lib/utils';
@@ -76,7 +75,7 @@ export const ChatView = ({ selectedModel, serverStatus }: ChatViewProps) => {
     };
 
     const handleSend = async () => {
-        if (!input.trim() || !isReady || isThinking) return;
+        if (serverStatus !== "running" || !input.trim() || !isReady || isThinking) return;
 
         const userMsg = input;
         setInput('');
@@ -88,74 +87,70 @@ export const ChatView = ({ selectedModel, serverStatus }: ChatViewProps) => {
         setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
 
         try {
-            if (serverStatus === 'running') {
-                const history = [
-                    ...(systemPrompt ? [{ role: 'system' as const, content: systemPrompt }] : []),
-                    ...messages.filter(message => message.role !== 'system'),
-                    { role: 'user' as const, content: userMsg },
-                ];
-                const controller = new AbortController();
-                abortControllerRef.current = controller;
-                const response = await fetch(`${API_BASE_URL}/chat/completions`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({
-                        model: actualModel,
-                        messages: history,
-                        temperature: RESPONSE_PRESETS[responsePreset].temperature,
-                        top_p: RESPONSE_PRESETS[responsePreset].topP,
-                        stream: true,
-                        ...(isReasoningModel ? {
-                            reasoning_effort: reasoningEffort,
-                            enable_think: reasoningEffort !== 'none',
+            const history = [
+                ...(systemPrompt ? [{ role: 'system' as const, content: systemPrompt }] : []),
+                ...messages.filter(message => message.role !== 'system'),
+                { role: 'user' as const, content: userMsg },
+            ];
+            const controller = new AbortController();
+            abortControllerRef.current = controller;
+            const response = await fetch(`${API_BASE_URL}/chat/completions`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    model: actualModel,
+                    messages: history,
+                    temperature: RESPONSE_PRESETS[responsePreset].temperature,
+                    top_p: RESPONSE_PRESETS[responsePreset].topP,
+                    stream: true,
+                    ...(isReasoningModel ? {
+                        reasoning_effort: reasoningEffort,
+                        enable_think: reasoningEffort !== 'none',
+                        enable_thinking: reasoningEffort !== 'none',
+                        chat_template_kwargs: {
                             enable_thinking: reasoningEffort !== 'none',
-                            chat_template_kwargs: {
-                                enable_thinking: reasoningEffort !== 'none',
-                            },
-                        } : {}),
-                    }),
-                    signal: controller.signal,
-                });
-                if (!response.ok || !response.body) throw new Error(`API request failed (${response.status})`);
+                        },
+                    } : {}),
+                }),
+                signal: controller.signal,
+            });
+            if (!response.ok || !response.body) throw new Error(`API request failed (${response.status})`);
 
-                const reader = response.body.getReader();
-                const decoder = new TextDecoder();
-                let buffer = '';
-                let rawAssistant = '';
-                let rawReasoning = '';
-                while (true) {
-                    const { value, done } = await reader.read();
-                    if (done) break;
-                    buffer += decoder.decode(value, { stream: true });
-                    const lines = buffer.split('\n');
-                    buffer = lines.pop() || '';
-                    for (const line of lines) {
-                        if (!line.startsWith('data:')) continue;
-                        const payload = line.slice(5).trim();
-                        if (payload === '[DONE]') continue;
-                        try {
-                            const delta = JSON.parse(payload).choices?.[0]?.delta;
-                            const content = delta?.content || '';
-                            const reasoning = delta?.reasoning_content || '';
-                            if (content || reasoning) {
-                                rawAssistant += content;
-                                rawReasoning += reasoning;
-                                const parsed = splitReasoning(rawAssistant, rawReasoning);
-                                setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', ...parsed }]);
-                            }
-                        } catch {
-                            // Ignore malformed SSE chunks.
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let rawAssistant = '';
+            let rawReasoning = '';
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop() || '';
+                for (const line of lines) {
+                    if (!line.startsWith('data:')) continue;
+                    const payload = line.slice(5).trim();
+                    if (payload === '[DONE]') continue;
+                    try {
+                        const delta = JSON.parse(payload).choices?.[0]?.delta;
+                        const content = delta?.content || '';
+                        const reasoning = delta?.reasoning_content || '';
+                        if (content || reasoning) {
+                            rawAssistant += content;
+                            rawReasoning += reasoning;
+                            const parsed = splitReasoning(rawAssistant, rawReasoning);
+                            setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', ...parsed }]);
                         }
+                    } catch {
+                        // Ignore malformed SSE chunks.
                     }
                 }
-                setIsReady(true);
-                setIsThinking(false);
-                abortControllerRef.current = null;
-            } else {
-                await FlmService.sendChatMessage(userMsg);
             }
+            setIsReady(true);
+            setIsThinking(false);
+            abortControllerRef.current = null;
         } catch (e) {
             setIsReady(true);
             setIsThinking(false);

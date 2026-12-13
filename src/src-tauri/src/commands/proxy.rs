@@ -3,13 +3,16 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::sync::atomic::AtomicU32;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex, OnceLock,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tauri_plugin_shell::{
+    process::{CommandChild, CommandEvent},
+    ShellExt,
+};
 
 const PROXY_PORT: u16 = 52626;
 const MAX_REQUEST_BODY: usize = 8 * 1024 * 1024;
@@ -24,7 +27,7 @@ struct ProxyHandle {
 }
 
 static PROXY: OnceLock<Mutex<Option<ProxyHandle>>> = OnceLock::new();
-static FLM_PID: AtomicU32 = AtomicU32::new(0);
+static SERVER: Mutex<Option<(u32, Option<CommandChild>)>> = Mutex::new(None);
 static AUTO_MODEL_ALIAS: AtomicBool = AtomicBool::new(false);
 static METRICS: OnceLock<ApiMetricsState> = OnceLock::new();
 
@@ -123,27 +126,115 @@ pub fn stop_api_proxy() {
 }
 
 #[tauri::command]
-pub fn register_flm_process(pid: u32) {
-    FLM_PID.store(pid, Ordering::Relaxed);
+pub async fn start_server(
+    app: tauri::AppHandle,
+    args: Vec<String>,
+    target_port: u16,
+    model: String,
+    caveman: bool,
+    temperature: f64,
+    top_p: f64,
+    events: tauri::ipc::Channel<Value>,
+) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        launch(
+            app,
+            args,
+            target_port,
+            model,
+            caveman,
+            temperature,
+            top_p,
+            events,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn launch(
+    app: tauri::AppHandle,
+    args: Vec<String>,
+    target_port: u16,
+    model: String,
+    caveman: bool,
+    temperature: f64,
+    top_p: f64,
+    events: tauri::ipc::Channel<Value>,
+) -> Result<u32, String> {
+    if target_port == PROXY_PORT {
+        return Err("Port reserved for Companion API".into());
+    }
+    super::verify_model(&model)?;
+    let mut server = SERVER.lock().map_err(|e| e.to_string())?;
+    if server.is_some() {
+        return Err("Server is already running".into());
+    }
+    let mut cmd = app.shell().command("flm").arg("serve");
+    if !model.is_empty() {
+        cmd = cmd.arg(&model);
+    }
+    let (mut rx, child) = cmd.args(args).spawn().map_err(|e| e.to_string())?;
+    let pid = child.pid();
+    if let Err(err) = start_api_proxy(target_port, model, caveman, temperature, top_p) {
+        let _ = child.kill();
+        return Err(err);
+    }
+    *server = Some((pid, Some(child)));
+    tauri::async_runtime::spawn(async move {
+        let mut ready = false;
+        let mut code = None;
+        while let Some(event) = rx.recv().await {
+            let log = match event {
+                CommandEvent::Stdout(line) => format!("[FLM] {}", String::from_utf8_lossy(&line)),
+                CommandEvent::Stderr(line) => {
+                    format!("[FLM ERR] {}", String::from_utf8_lossy(&line))
+                }
+                CommandEvent::Error(err) => format!("[ERROR] {err}"),
+                CommandEvent::Terminated(exit) => {
+                    code = exit.code;
+                    break;
+                }
+                _ => continue,
+            };
+            let started = !ready
+                && (log.contains("Enter 'exit' to stop the server:")
+                    || log.contains("WebServer started on port"));
+            ready |= started;
+            let _ = events.send(json!({"log":log,"status":started.then_some("running")}));
+        }
+        if let Ok(mut server) = SERVER.lock() {
+            if server.as_ref().is_some_and(|c| c.0 == pid) {
+                stop_api_proxy();
+                *server = None;
+                let log = format!("[SYSTEM] Server stopped with code {}", code.unwrap_or(-1));
+                let _ = events.send(json!({"status":"stopped","log":log}));
+            }
+        }
+    });
+    Ok(pid)
 }
 
 #[tauri::command]
 pub fn stop_owned_flm_process() {
-    let pid = FLM_PID.swap(0, Ordering::Relaxed);
-    if pid == 0 {
+    let Ok(mut server) = SERVER.lock() else {
+        return;
+    };
+    let Some((_pid, child)) = server.as_mut() else {
+        return;
+    };
+    #[cfg(windows)]
+    if std::process::Command::new("taskkill")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["/PID", &_pid.to_string(), "/T", "/F"])
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
         return;
     }
-
-    #[cfg(windows)]
-    let _ = std::process::Command::new("taskkill")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .output();
-
-    #[cfg(not(windows))]
-    let _ = std::process::Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .output();
+    if let Some(child) = child.take() {
+        let _ = child.kill();
+    }
 }
 
 fn handle_connection(
@@ -243,7 +334,9 @@ fn handle_connection(
 }
 
 fn rewrite_auto_model(object: &mut serde_json::Map<String, Value>, model: &str) {
-    if !model.is_empty() && object.get("model").and_then(Value::as_str) == Some(AUTO_MODEL_ALIAS_NAME) {
+    if !model.is_empty()
+        && object.get("model").and_then(Value::as_str) == Some(AUTO_MODEL_ALIAS_NAME)
+    {
         object.insert("model".to_string(), json!(model));
     }
 }

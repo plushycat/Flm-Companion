@@ -38,11 +38,14 @@ export const ResourceMonitor = ({
 
     // Store history using refs for performance
     const npuHistoryRef = useRef<number[]>([]);
+    const onStatsRef = useRef(onStats);
+    useEffect(() => { onStatsRef.current = onStats; }, [onStats]);
     const intervalRef = useRef<number | null>(null);
     const [npuHistory, setNpuHistory] = useState<number[]>([]);
 
     useEffect(() => {
         const fetchStats = async () => {
+            if (document.hidden) return;
             try {
                 const newStats = await SystemService.getSystemStats();
 
@@ -51,7 +54,7 @@ export const ResourceMonitor = ({
 
                 setStats(newStats);
                 setNpuHistory([...npuHistoryRef.current]);
-                onStats?.(newStats);
+                onStatsRef.current?.(newStats);
                 setLastUpdate(new Date());
                 setIsLoading(false);
             } catch (error) {

@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
-import { FlmService } from "../services/flm";
+import { snapshot } from "../services/config";
+import { FlmService, toModel } from "../services/flm";
 import { NotificationService } from "../services/notification";
 import { isPresetId } from "../lib/presets";
 import type { FlmModel, HardwareInfo } from "../types";
@@ -15,12 +16,10 @@ interface UseModelsManagerProps {
 interface UseModelsManagerReturn {
     installedModels: FlmModel[];
     runnableModels: FlmModel[];
-    availableModels: FlmModel[];
     selectedModel: string;
     setSelectedModel: (model: string) => void;
     hardwareInfo: HardwareInfo | null;
     loadInstalledModels: (force?: boolean) => void;
-    loadAvailableModels: (force?: boolean) => void;
     loadHardwareInfo: (force?: boolean) => Promise<void>;
 }
 
@@ -30,11 +29,10 @@ export function useModelsManager({
     initialSelectedModel = "",
 }: UseModelsManagerProps): UseModelsManagerReturn {
     const { t } = useTranslation();
-    const [installedModels, setInstalledModels] = useState<FlmModel[]>([]);
-    const [runnableModels, setRunnableModels] = useState<FlmModel[]>([]);
-    const [availableModels, setAvailableModels] = useState<FlmModel[]>([]);
+    const [installedModels, setInstalledModels] = useState<FlmModel[]>(() => snapshot?.installed?.map(toModel) ?? []);
+    const [runnableModels, setRunnableModels] = useState<FlmModel[]>(() => installedModels.filter(m => !m.isEmbed && !m.isAudio));
     const [selectedModel, setSelectedModel] = useState<string>(initialSelectedModel);
-    const [hardwareInfo, setHardwareInfo] = useState<HardwareInfo | null>(null);
+    const [hardwareInfo, setHardwareInfo] = useState<HardwareInfo | null>(snapshot?.hardware ?? null);
 
     // Refs for event listeners
     const installedModelsRef = useRef(installedModels);
@@ -55,18 +53,14 @@ export function useModelsManager({
                 if (prev === "") return "";
                 return runnable.length > 0 ? runnable[0].name : "";
             });
-        });
+            performance.mark("inventory-verified");
+            console.info("Inventory verified (ms since navigation)", performance.now());
+        }).catch(console.error);
     }, []);
 
-    const loadAvailableModels = useCallback((force = false) => {
-        FlmService.listModels("not-installed", force).then((models) => {
-            setAvailableModels(models);
-        });
-    }, []);
-
-    const loadHardwareInfo = useCallback(async (force = false) => {
-        const info = await FlmService.getHardwareInfo(force);
-        setHardwareInfo(info);
+    const loadHardwareInfo = useCallback(async () => {
+        try { setHardwareInfo(await FlmService.getHardwareInfo()); }
+        catch (error) { console.error(error); }
     }, []);
 
     const handleDeleteModel = useCallback(async (modelName: string) => {
@@ -77,14 +71,13 @@ export function useModelsManager({
                 t("app.notification_model_delete_complete_body", { model: modelName })
             );
             loadInstalledModels(true);
-            loadAvailableModels(true);
         } catch {
             NotificationService.send(
                 t("app.notification_model_delete_error_title"),
                 t("app.notification_model_delete_error_body", { model: modelName })
             );
         }
-    }, [t, loadInstalledModels, loadAvailableModels]);
+    }, [t, loadInstalledModels]);
 
     const handleDownloadModel = useCallback(async (modelName: string) => {
         try {
@@ -98,30 +91,21 @@ export function useModelsManager({
                 t("app.notification_model_download_complete_body", { model: modelName })
             );
             loadInstalledModels(true);
-            loadAvailableModels(true);
         } catch {
             NotificationService.send(
                 t("app.notification_model_download_error_title"),
                 t("app.notification_model_download_error_body", { model: modelName })
             );
         }
-    }, [t, loadInstalledModels, loadAvailableModels]);
+    }, [t, loadInstalledModels]);
 
     // Load initial data when config is ready
     useEffect(() => {
         if (!isConfigLoaded) return;
 
         loadInstalledModels();
-        loadAvailableModels();
         loadHardwareInfo();
-    }, [flmPath, isConfigLoaded, loadInstalledModels, loadAvailableModels, loadHardwareInfo]);
-
-    // Set initial selected model from config
-    useEffect(() => {
-        if (initialSelectedModel && !selectedModel) {
-            setSelectedModel(initialSelectedModel);
-        }
-    }, [initialSelectedModel, selectedModel]);
+    }, [flmPath, isConfigLoaded, loadInstalledModels, loadHardwareInfo]);
 
     // Event listeners for tray menu actions
     useEffect(() => {
@@ -147,12 +131,10 @@ export function useModelsManager({
     return {
         installedModels,
         runnableModels,
-        availableModels,
         selectedModel,
         setSelectedModel,
         hardwareInfo,
         loadInstalledModels,
-        loadAvailableModels,
         loadHardwareInfo,
     };
 }

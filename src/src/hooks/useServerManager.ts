@@ -69,23 +69,6 @@ export function useServerManager({
         installedModelsRef.current = installedModels;
     }, [installedModels]);
 
-    useEffect(() => {
-        return () => {
-            void FlmService.stopServer();
-        };
-    }, []);
-
-    // Update options when config is loaded
-    useEffect(() => {
-        if (isConfigLoaded) {
-            setServerOptions((prev) => ({
-                ...prev,
-                ...initialServerOptions,
-                ...(initialServerOptions.caveman && !initialServerOptions.responsePreset ? { responsePreset: "caveman" } : {}),
-            }));
-        }
-    }, [isConfigLoaded, initialServerOptions]);
-
     // Set default context length from model if not specified
     useEffect(() => {
         if (isConfigLoaded && installedModels.length > 0 && selectedModel) {
@@ -148,9 +131,9 @@ export function useServerManager({
                     await FlmService.startServer(
                         actualModel,
                         optionsToUse,
-                        (log) => {
+                        (log, status) => {
                             addLog(log);
-                            if (log.includes("Enter 'exit' to stop the server:") || log.includes("WebServer started on port")) {
+                            if (status === "running") {
                                 setServerStatus("running");
                                 NotificationService.send(
                                     t("app.notification_server_started_title"),
@@ -159,7 +142,7 @@ export function useServerManager({
                                     })
                                 );
                             }
-                            if (log.includes("[SYSTEM] Server stopped with code")) {
+                            if (status === "stopped") {
                                 setServerStatus("stopped");
                                 const wasIntentional = intentionalStopRef.current;
                                 intentionalStopRef.current = false;

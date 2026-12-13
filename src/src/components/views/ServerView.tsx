@@ -44,7 +44,7 @@ export const ServerView = ({
     setOptions,
 }: ServerViewProps) => {
     const { t } = useTranslation();
-    const { presetsConfig, saveUserPreset, reloadPresets, autoModelAlias } = useAppContext();
+    const { activeTab, presetsConfig, saveUserPreset, reloadPresets, autoModelAlias } = useAppContext();
     const [savePresetDialogOpen, setSavePresetDialogOpen] = useState(false);
     const [managePresetsDialogOpen, setManagePresetsDialogOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
@@ -52,6 +52,7 @@ export const ServerView = ({
     const [supportedBackends, setSupportedBackends] = useState<string[]>([]);
 
     useEffect(() => {
+        if (!settingsOpen) return;
         let active = true;
         FlmService.getSupportedBackends().then((backends) => {
             if (active) setSupportedBackends(backends);
@@ -59,13 +60,14 @@ export const ServerView = ({
         return () => {
             active = false;
         };
-    }, []);
+    }, [settingsOpen]);
 
     useEffect(() => {
-        if (serverStatus === "running" || serverStatus === "starting") return;
+        if (activeTab !== "server" || serverStatus !== "stopped") return;
         let active = true;
         const refreshRam = async () => {
-            const stats = await SystemService.getSystemStats();
+            if (document.hidden) return;
+            const stats = await SystemService.getSystemStats(false);
             if (active) setLiveRam(stats.memory);
         };
         refreshRam();
@@ -74,7 +76,7 @@ export const ServerView = ({
             active = false;
             window.clearInterval(interval);
         };
-    }, [serverStatus]);
+    }, [activeTab, serverStatus]);
 
     const handleSavePreset = async (name: string) => {
         try {
@@ -133,9 +135,11 @@ export const ServerView = ({
         : supportedBackends;
 
     useEffect(() => {
+        if (activeTab !== "server" || serverStatus === "stopped") return;
         let active = true;
         const refreshMetrics = async () => {
             try {
+                if (document.hidden) return;
                 const metrics = await invoke<ApiMetrics>("get_api_metrics");
                 if (active) setApiMetrics(metrics);
             } catch {
@@ -145,7 +149,7 @@ export const ServerView = ({
         refreshMetrics();
         const interval = window.setInterval(refreshMetrics, 1000);
         return () => { active = false; window.clearInterval(interval); };
-    }, []);
+    }, [activeTab, serverStatus]);
 
     return (
         <div className="h-full flex flex-col space-y-4 lg:space-y-5 overflow-y-auto lg:overflow-hidden">
@@ -228,7 +232,7 @@ export const ServerView = ({
                     />
                     {serverStatus === "running" || serverStatus === "starting" ? (
                         /* Show Resource Monitor when server is running or starting */
-                        <ResourceMonitor refreshInterval={2000} onStats={(stats) => setLiveRam(stats.memory)} />
+                        activeTab === "server" && <ResourceMonitor refreshInterval={2000} onStats={(stats) => setLiveRam(stats.memory)} />
                     ) : (
                         /* Show Configuration when server is stopped */
                         <>

@@ -1,3 +1,5 @@
+pub mod discovery;
+pub use discovery::*;
 pub mod npu;
 pub mod proxy;
 pub mod system;

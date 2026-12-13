@@ -1,10 +1,11 @@
-import { BaseDirectory, readTextFile, writeTextFile, exists, mkdir } from "@tauri-apps/plugin-fs";
+import { invoke } from "@tauri-apps/api/core";
+import type { HardwareInfo } from "../types";
+import type { InventoryItem } from "./flm";
 import packageJson from "../../package.json";
 import {
     AppConfig,
     ServerOptions,
     DEFAULT_APP_CONFIG,
-    CONFIG_FILENAME,
     ServerPreset,
     PresetsConfig,
     DEFAULT_PRESETS_CONFIG,
@@ -13,55 +14,50 @@ import {
 // Re-export types for compatibility
 export type { AppConfig, ServerOptions };
 
+async function bootstrap() {
+    const snapshot = await invoke<{
+        config: Partial<AppConfig> | null;
+        installed: InventoryItem[] | null;
+        hardware: HardwareInfo | null;
+        readOnly: boolean;
+    }>("startup_snapshot");
+    if (!Array.isArray(snapshot.installed) || snapshot.installed.some(row => typeof row?.name !== "string")) {
+        snapshot.installed = [];
+    }
+    const config = snapshot.config;
+    settings = {
+        ...DEFAULT_APP_CONFIG, ...config,
+        flmPath: config?.flmPath || "flm",
+        serverOptions: { ...DEFAULT_APP_CONFIG.serverOptions, ...config?.serverOptions },
+        presetsConfig: { system: DEFAULT_PRESETS_CONFIG.system, user: config?.presetsConfig?.user || [] },
+    };
+    readOnly = snapshot.readOnly;
+    if (readOnly) console.error("Cannot read config.json. Saving disabled to preserve original.");
+    return snapshot;
+}
+
+let settings = DEFAULT_APP_CONFIG;
+let readOnly = true;
+export let snapshot: Awaited<ReturnType<typeof bootstrap>> | undefined;
+export async function initialize() {
+    snapshot = await bootstrap();
+}
+
 export const ConfigService = {
     getAppVersion(): string {
         return packageJson.version;
     },
 
+    get current() { return settings; },
+
     async loadConfig(): Promise<AppConfig> {
-        try {
-            const dirExists = await exists("", { baseDir: BaseDirectory.AppConfig });
-            if (!dirExists) {
-                await mkdir("", { baseDir: BaseDirectory.AppConfig, recursive: true });
-            }
-
-            const configExists = await exists(CONFIG_FILENAME, { baseDir: BaseDirectory.AppConfig });
-            if (!configExists) {
-                await this.saveConfig(DEFAULT_APP_CONFIG);
-                return DEFAULT_APP_CONFIG;
-            }
-
-            const content = await readTextFile(CONFIG_FILENAME, { baseDir: BaseDirectory.AppConfig });
-            const config = JSON.parse(content);
-
-            return {
-                ...DEFAULT_APP_CONFIG,
-                ...config,
-                serverOptions: { ...DEFAULT_APP_CONFIG.serverOptions, ...config.serverOptions },
-                presetsConfig: config.presetsConfig ? {
-                    system: [...DEFAULT_PRESETS_CONFIG.system], // Always use default system presets
-                    user: config.presetsConfig.user || []
-                } : DEFAULT_PRESETS_CONFIG,
-            };
-        } catch (error) {
-            console.error("Failed to load config:", error);
-            return DEFAULT_APP_CONFIG;
-        }
+        return structuredClone(settings);
     },
 
     async saveConfig(config: AppConfig): Promise<void> {
-        try {
-            const dirExists = await exists("", { baseDir: BaseDirectory.AppConfig });
-            if (!dirExists) {
-                await mkdir("", { baseDir: BaseDirectory.AppConfig, recursive: true });
-            }
-
-            await writeTextFile(CONFIG_FILENAME, JSON.stringify(config, null, 2), {
-                baseDir: BaseDirectory.AppConfig,
-            });
-        } catch (error) {
-            console.error("Failed to save config:", error);
-        }
+        if (readOnly) throw new Error("Settings unavailable");
+        settings = config;
+        await invoke("save_settings", { config });
     },
 
     async getPresetsConfig(): Promise<PresetsConfig> {

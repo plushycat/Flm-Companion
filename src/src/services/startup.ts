@@ -138,10 +138,7 @@ export const StartupService = {
     /**
      * Effectue toutes les vérifications de démarrage
      */
-    async performStartupChecks(): Promise<StartupCheckResult> {
-        // Check FLM installation
-        const flmCheck = await this.checkFlmInstallation();
-
+    async performStartupChecks(flmCheck: { installed: boolean; version: string; valid: boolean }): Promise<StartupCheckResult> {
         // Get current Companion version
         const companionVersion = ConfigService.getAppVersion();
 

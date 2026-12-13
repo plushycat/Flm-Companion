@@ -83,13 +83,14 @@ interface AppProviderProps {
 
 export function AppProvider({ children }: AppProviderProps) {
     const [activeTab, setActiveTab] = useState("server");
-    const [initialServerOptions, setInitialServerOptions] = useState<ServerOptions>({});
-    const [initialSelectedModel, setInitialSelectedModel] = useState<string>("");
+    const [initial] = useState(ConfigService.current);
+    const initialServerOptions = initial.serverOptions;
+    const initialSelectedModel = initial.lastSelectedModel;
     const [flmVersion, setFlmVersion] = useState<string>("");
     const [startupChecks, setStartupChecks] = useState<StartupCheckResult | null>(null);
     const [isCheckingStartup, setIsCheckingStartup] = useState(false);
     const [isFlmAvailable, setIsFlmAvailable] = useState(false);
-    const [presetsConfig, setPresetsConfig] = useState<PresetsConfig>(DEFAULT_PRESETS_CONFIG);
+    const [presetsConfig, setPresetsConfig] = useState<PresetsConfig>(initial.presetsConfig ?? DEFAULT_PRESETS_CONFIG);
 
     // Config manager
     const config = useConfigManager();
@@ -116,16 +117,11 @@ export function AppProvider({ children }: AppProviderProps) {
         await reloadPresets();
     }, [reloadPresets]);
 
-    // Load presets on mount
-    useEffect(() => {
-        reloadPresets();
-    }, [reloadPresets]);
-
     // Load FLM version
     const loadFlmVersion = useCallback(async (force = false) => {
         if (!force && flmVersion) return; // Cache if already loaded
         try {
-            const ver = await FlmService.getVersion();
+            const ver = await FlmService.getVersion(force);
             if (ver && ver !== "Not Found" && ver !== "Unknown") {
                 setFlmVersion(ver);
             }
@@ -134,53 +130,24 @@ export function AppProvider({ children }: AppProviderProps) {
         }
     }, [flmVersion]);
 
-    // Load FLM version on mount
-    useEffect(() => {
-        loadFlmVersion();
-    }, [loadFlmVersion]);
-
-    // Perform startup checks
     const performChecks = useCallback(async () => {
         setIsCheckingStartup(true);
-        try {
-            const checks = await StartupService.performStartupChecks();
-            setStartupChecks(checks);
-
-            // Update FLM version if found
-            if (checks.flmInstalled && checks.flmVersion) {
-                setFlmVersion(checks.flmVersion);
-            }
-
-            // Set global FLM availability flag
-            const isAvailable = checks.flmInstalled && checks.flmVersionValid;
-            setIsFlmAvailable(isAvailable);
-            setFlmAvailability(isAvailable); // Inform FlmService
-        } catch (error) {
-            console.error("Error performing startup checks:", error);
-            setIsFlmAvailable(false);
-            setFlmAvailability(false); // Inform FlmService
-        } finally {
-            setIsCheckingStartup(false);
-        }
+        const local = await StartupService.checkFlmInstallation();
+        const available = local.installed && local.valid;
+        setFlmVersion(local.version);
+        setIsFlmAvailable(available);
+        setFlmAvailability(available);
+        setIsCheckingStartup(false);
+        performance.mark("flm-verified");
+        setStartupChecks(await StartupService.performStartupChecks(local));
     }, []);
 
-    // Run startup checks on mount
     useEffect(() => {
-        performChecks();
+        performance.mark("dashboard-mounted");
+        console.info("Dashboard mounted (ms since navigation)", performance.now());
+        void performChecks();
+        void NotificationService.init();
     }, [performChecks]);
-
-    // Load initial values from config and initialize notification service
-    useEffect(() => {
-        if (config.isConfigLoaded) {
-            // Initialize notification permissions
-            NotificationService.init();
-
-            ConfigService.loadConfig().then((loadedConfig) => {
-                setInitialServerOptions(loadedConfig.serverOptions || {});
-                setInitialSelectedModel(loadedConfig.lastSelectedModel || "");
-            });
-        }
-    }, [config.isConfigLoaded]);
 
     // Models manager
     const models = useModelsManager({
